@@ -1,0 +1,73 @@
+import torch
+import math
+
+def damage_aware_normalized_adjacency(
+    adj, prior_severity=None, sigma_d=1.0
+):
+    if not isinstance(adj, torch.Tensor):
+        raise TypeError("adj must be a torch.Tensor.")
+
+    if adj.ndim != 2 or adj.shape[0] != adj.shape[1]:
+        raise ValueError("adj must be a square matrix.")
+
+    if adj.shape[0] == 0:
+        raise ValueError("adj must contain at least one node.")
+
+    if not adj.is_floating_point():
+        raise ValueError("adj must have a floating-point dtype.")
+
+    if not torch.isfinite(adj).all():
+        raise ValueError("adj must contain finite values.")
+
+    if (adj < 0).any():
+        raise ValueError("Edge weights must be nonnegative.")
+
+    if not torch.allclose(adj, adj.transpose(0, 1)):
+        raise ValueError("adj must already be symmetrized.")
+
+    if not torch.all(torch.diagonal(adj) > 0):
+        raise ValueError("Self-loops must already be inserted.")
+
+    if not math.isfinite(sigma_d) or sigma_d <= 0:
+        raise ValueError("sigma_d must be finite and positive.")
+
+    A = adj.detach()
+
+    if prior_severity is None:
+        A_dam = A
+    else:
+        if not isinstance(prior_severity, torch.Tensor):
+            raise TypeError("Priors must be a torch.Tensor.")
+
+        if prior_severity.shape not in ((len(A),), (len(A), 1)):
+            raise ValueError("Prior shape must be (N,) or (N, 1).")
+
+        s = prior_severity.detach().to(
+            device=A.device, dtype=A.dtype
+        ).reshape(-1)
+
+        if not torch.isfinite(s).all():
+            raise ValueError("Severity priors must be finite.")
+
+        severity_diff = s[:, None] - s[None, :]
+        G = torch.exp(
+            -severity_diff.square() / (2.0 * sigma_d ** 2)
+        )
+
+        A_dam = A * G
+
+    degree = A_dam.sum(dim=1)
+    if not torch.isfinite(degree).all():
+        raise FloatingPointError("Non-finite adjacency degree.")
+
+    inverse_sqrt = torch.zeros_like(degree)
+    valid_nodes = degree > 0
+    inverse_sqrt[valid_nodes] = torch.rsqrt(degree[valid_nodes])
+
+    A_norm = (
+        inverse_sqrt.unsqueeze(1)
+        * A_dam
+        * inverse_sqrt.unsqueeze(0)
+    )
+
+    return A_norm
